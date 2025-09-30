@@ -1,0 +1,119 @@
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <Wire.h>
+#include <Adafruit_SSD1306.h>
+
+// ---------- WiFi & MQTT ----------
+const char* ssid = "YOUR_WIFI";
+const char* password = "YOUR_PASSWORD";
+const char* mqtt_server = "BROKER_IP";  // Example: "test.mosquitto.org"
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+// ---------- OLED ----------
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+// ---------- Relay ----------
+#define RELAY_HOUSE 25
+#define RELAY_GRID 26
+
+// ---------- Sensor pins ----------
+#define ACS712_PIN 34   // AC current
+#define ZMPT_PIN   35   // AC voltage
+#define INA219_ADDR 0x40 // DC measurement (example I2C address)
+
+// ---------- Variables ----------
+float dcVoltage = 0, dcCurrent = 0, dcPower = 0;
+float acVoltage = 0, acCurrent = 0, acPower = 0;
+int batteryPercent = 80; // dummy start value
+
+// ---------- Functions ----------
+void setup_wifi() {
+  delay(10);
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("WiFi connected");
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    if (client.connect("HouseholdESP")) {
+      client.subscribe("community/control");
+    } else {
+      delay(5000);
+    }
+  }
+}
+
+void callback(char* topic, byte* payload, unsigned int length) {
+  String cmd;
+  for (int i = 0; i < length; i++) cmd += (char)payload[i];
+  
+  if (cmd == "HOUSE_ON") digitalWrite(RELAY_HOUSE, HIGH);
+  if (cmd == "HOUSE_OFF") digitalWrite(RELAY_HOUSE, LOW);
+  if (cmd == "GRID_ON") digitalWrite(RELAY_GRID, HIGH);
+  if (cmd == "GRID_OFF") digitalWrite(RELAY_GRID, LOW);
+}
+
+void publishData() {
+  char msg[128];
+  sprintf(msg, "{\"dcPower\":%.2f,\"acPower\":%.2f,\"battery\":%d}", dcPower, acPower, batteryPercent);
+  client.publish("house1/data", msg);
+}
+
+void updateOLED() {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setCursor(0,0);
+  display.print("Battery: "); display.print(batteryPercent); display.println("%");
+  display.print("DC Power: "); display.print(dcPower); display.println("W");
+  display.print("AC Power: "); display.print(acPower); display.println("W");
+  display.display();
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  pinMode(RELAY_HOUSE, OUTPUT);
+  pinMode(RELAY_GRID, OUTPUT);
+  digitalWrite(RELAY_HOUSE, LOW);
+  digitalWrite(RELAY_GRID, LOW);
+
+  setup_wifi();
+  client.setServer(mqtt_server, 1883);
+  client.setCallback(callback);
+
+  if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println("OLED failed");
+    for(;;);
+  }
+  display.clearDisplay();
+}
+
+void loop() {
+  if (!client.connected()) reconnect();
+  client.loop();
+
+  // ----- Dummy Sensor Values -----
+  dcVoltage = 12.0; 
+  dcCurrent = 2.5;  
+  dcPower = dcVoltage * dcCurrent;
+  
+  acVoltage = 220.0;
+  acCurrent = 1.2;
+  acPower = acVoltage * acCurrent;
+
+  // Simulated battery % decrease/increase
+  batteryPercent = batteryPercent > 95 ? 95 : batteryPercent + 1;
+
+  publishData();
+  updateOLED();
+
+  delay(5000); // send data every 5 sec
+}
